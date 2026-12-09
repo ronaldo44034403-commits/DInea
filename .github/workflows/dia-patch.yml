@@ -1,0 +1,105 @@
+name: dia-patch
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply DIA parameters
+        run: |
+          python3 - <<'PY'
+          import re, sys, glob
+
+          P = 'src/kernel/chainparams.cpp'
+          s = open(P).read()
+          if '// DIA-PATCHED' in s:
+              print('already patched'); sys.exit(0)
+
+          a = s.index('class CMainParams')
+          m = re.search(r'\nclass \w+ : public CChainParams', s[a + 20:])
+          b = a + 20 + m.start()
+          r = s[a:b]
+          fails = []
+
+          def sub(pat, new, flags=0, need=True):
+              global r
+              r2, n = re.subn(pat, new, r, flags=flags)
+              if n == 0 and need:
+                  fails.append(pat)
+              r = r2
+
+          sub(r'consensus\.script_flag_exceptions\.emplace\(.*?\);', '', re.S)
+          sub(r'consensus\.BIP34Height = \d+;', 'consensus.BIP34Height = 1;')
+          sub(r'consensus\.BIP34Hash = uint256\{"[0-9a-f]+"\};', 'consensus.BIP34Hash = uint256{};')
+          sub(r'consensus\.BIP65Height = \d+;', 'consensus.BIP65Height = 1;')
+          sub(r'consensus\.BIP66Height = \d+;', 'consensus.BIP66Height = 1;')
+          sub(r'consensus\.CSVHeight = \d+;', 'consensus.CSVHeight = 1;')
+          sub(r'consensus\.SegwitHeight = \d+;', 'consensus.SegwitHeight = 0;')
+          sub(r'consensus\.MinBIP9WarningHeight = \d+;', 'consensus.MinBIP9WarningHeight = 0;')
+          sub(r'consensus\.powLimit =\s*uint256\{"[0-9a-f]+"\};',
+              'consensus.powLimit = uint256{"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};')
+          sub(r'consensus\.nPowTargetSpacing = [^;]+;', 'consensus.nPowTargetSpacing = 60;')
+          sub(r'consensus\.fPowNoRetargeting = false;', 'consensus.fPowNoRetargeting = true;')
+          sub(r'consensus\.nMinimumChainWork =\s*uint256\{"[0-9a-f]+"\};', 'consensus.nMinimumChainWork = uint256{};')
+          sub(r'consensus\.defaultAssumeValid =\s*uint256\{"[0-9a-f]+"\};[^\n]*', 'consensus.defaultAssumeValid = uint256{};')
+          sub(r'pchMessageStart\[0\] = 0xf9;', 'pchMessageStart[0] = 0xd1;')
+          sub(r'pchMessageStart\[1\] = 0xbe;', 'pchMessageStart[1] = 0xa0;')
+          sub(r'pchMessageStart\[2\] = 0xb4;', 'pchMessageStart[2] = 0xea;')
+          sub(r'pchMessageStart\[3\] = 0xd9;', 'pchMessageStart[3] = 0xb7;')
+          sub(r'nDefaultPort = 8333;', 'nDefaultPort = 28333;')
+          sub(r'm_assumed_blockchain_size = \d+;', 'm_assumed_blockchain_size = 0;')
+          sub(r'm_assumed_chain_state_size = \d+;', 'm_assumed_chain_state_size = 0;')
+          sub(r'CreateGenesisBlock\(1231006505,\s*2083236893,\s*0x1d00ffff,\s*1,\s*50 \* COIN\)',
+              'CreateGenesisBlock(1796774400, 0, 0x207fffff, 1, 50 * COIN)')
+          sub(r'000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f',
+              '25cf72f20393e7eea99ad0fa01d2aacc6037b0f82b973dd38be60061d9e0f29a')
+          sub(r'\n[ \t]*vSeeds\.emplace_back\("[^"]*"\);[^\n]*', '')
+          sub(r'vFixedSeeds\s*=\s*std::vector<uint8_t>\(std::begin\(chainparams_seed_main\),\s*std::end\(chainparams_seed_main\)\);',
+              'vFixedSeeds.clear();', need=False)
+          sub(r'(base58Prefixes\[PUBKEY_ADDRESS\]\s*=\s*std::vector<unsigned char>\(1,\s*)0\)', r'\g<1>31)')
+          sub(r'(base58Prefixes\[SCRIPT_ADDRESS\]\s*=\s*std::vector<unsigned char>\(1,\s*)5\)', r'\g<1>21)')
+          sub(r'(base58Prefixes\[SECRET_KEY\]\s*=\s*std::vector<unsigned char>\(1,\s*)128\)', r'\g<1>159)')
+          sub(r'bech32_hrp = "bc";', 'bech32_hrp = "dia";')
+
+          if fails:
+              print('NOT FOUND in CMainParams:')
+              for f in fails:
+                  print('  ', f)
+              sys.exit(1)
+          s = s[:a] + r + s[b:]
+          s = '// DIA-PATCHED\n' + s
+          open(P, 'w').write(s)
+
+          def patch_file(pattern_files, pat, new, kw=None):
+              for f in pattern_files:
+                  t = open(f).read()
+                  t2, n = re.subn(pat, new, t)
+                  if n:
+                      open(f, 'w').write(t2)
+                      print('patched', f)
+                      return
+              print('NOT FOUND:', pat)
+              if kw:
+                  for f in pattern_files:
+                      for i, line in enumerate(open(f).read().splitlines()):
+                          if kw in line:
+                              print('  SEE', f, i + 1, line.strip()[:120])
+              sys.exit(1)
+
+          allf = glob.glob('src/**/*.h', recursive=True) + glob.glob('src/**/*.cpp', recursive=True)
+          patch_file(allf, r'(MAX_MONEY\s*(?:=\s*|\{\s*))21[\'_]?000[\'_]?000(\s*\*\s*COIN)', r'\g<1>2000000000\g<2>', 'MAX_MONEY')
+          patch_file(allf, r'CAmount nSubsidy\s*(?:=|\{)\s*50\s*\*\s*COIN\s*\}?;',
+                     'CAmount nSubsidy = (nHeight == 1) ? 1000000000 * COIN : 0;', 'nSubsidy')
+          try:
+              patch_file(['src/chainparamsbase.cpp'],
+                         r'CBaseChainParams>\(""\s*,\s*8332', 'CBaseChainParams>("", 28332')
+          except SystemExit:
+              print('rpc port not changed (optional)')
+          PY
+          git config user.name "dia-bot"
+          git config user.email "dia-bot@users.noreply.github.com"
+          git add -A
+          git commit -m "DIA: chain parameters" || echo "nothing to commit"
+          git push
